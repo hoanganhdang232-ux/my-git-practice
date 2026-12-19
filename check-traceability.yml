@@ -1,0 +1,45 @@
+name: Check Traceability
+
+# Kiểm tra truy vết NEED -> FEAT -> UC -> SUPL.
+# Job 1 (tài liệu): quét file Markdown trong docs/ và issues/.
+# Job 2 (Issues thật): tìm UC không tham chiếu FEAT trên GitHub Issues.
+# Chỉ ghi ::warning (không làm workflow thất bại).
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"   # 9h sáng thứ Hai (giờ VN) hằng tuần
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  check-docs:
+    name: Kiểm tra truy vết trong tài liệu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Quét Markdown
+        run: python3 scripts/check_traceability.py
+
+  check-issues:
+    name: Tìm UC / SUPL mồ côi trên GitHub Issues
+    runs-on: ubuntu-latest
+    steps:
+      - name: UC không liên kết FEAT
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "=== UC không liên kết FEAT ==="
+          gh issue list --label "use-case" --state all --limit 500 \
+            --json number,title,body \
+            --jq '.[] | select((.body // "") | test("FEAT-[0-9]{2}") | not) | "::warning::UC #\(.number) \(.title) chưa tham chiếu FEAT"'
+          echo "=== SUPL không liên kết FEAT/UC ==="
+          gh issue list --label "non-functional" --state all --limit 500 \
+            --json number,title,body \
+            --jq '.[] | select((.body // "") | test("(FEAT|UC)-[0-9]{2}") | not) | "::warning::SUPL #\(.number) \(.title) chưa tham chiếu FEAT/UC"'

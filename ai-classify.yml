@@ -1,0 +1,53 @@
+name: AI Classify New Issues
+
+# Cấp 2 (AI-Assisted): LLM ĐỀ XUẤT phân loại, con người quyết định.
+# Workflow chỉ gắn label đề xuất khi có secret ANTHROPIC_API_KEY; nếu không có thì bỏ qua.
+# Nội dung issue được truyền qua biến môi trường + jq (không nhúng trực tiếp vào shell)
+# để tránh tấn công chèn lệnh từ nội dung issue.
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      ISSUE_TITLE: ${{ github.event.issue.title }}
+      ISSUE_BODY: ${{ github.event.issue.body }}
+    steps:
+      - name: Kiểm tra secret
+        id: key
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then echo "has=false" >> "$GITHUB_OUTPUT"; echo "Không có ANTHROPIC_API_KEY, bỏ qua."; else echo "has=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Phân loại bằng LLM và gắn label đề xuất
+        if: steps.key.outputs.has == 'true'
+        run: |
+          PROMPT=$(jq -n --arg t "$ISSUE_TITLE" --arg b "$ISSUE_BODY" '
+            "Phân loại yêu cầu phần mềm sau. Chỉ trả về MỘT đối tượng JSON, không giải thích, với các khóa: " +
+            "type (feature|use-case|bug|non-functional|change-request), priority (P0-Critical|P1-High|P2-Medium|P3-Low), " +
+            "furps (FURPS-F|FURPS-U|FURPS-R|FURPS-P|FURPS-S hoặc null).\n\nTiêu đề: " + $t + "\n\nNội dung:\n" + $b')
+          RESP=$(curl -sS https://api.anthropic.com/v1/messages \
+            -H "x-api-key: $ANTHROPIC_API_KEY" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "content-type: application/json" \
+            -d "$(jq -n --argjson p "$PROMPT" '{model:"claude-sonnet-5-5",max_tokens:200,messages:[{role:"user",content:$p}]}')")
+          JSON=$(echo "$RESP" | jq -r '.content[0].text' | sed -e 's/^```json//' -e 's/^```//' )
+          echo "LLM: $JSON"
+          for key in type priority furps; do
+            L=$(echo "$JSON" | jq -r ".$key // empty" 2>/dev/null || true)
+            case "$L" in
+              feature|use-case|bug|non-functional|change-request|P0-Critical|P1-High|P2-Medium|P3-Low|FURPS-F|FURPS-U|FURPS-R|FURPS-P|FURPS-S)
+                gh issue edit "$ISSUE_NUMBER" --add-label "$L" ;;
+              *) echo "Bỏ qua giá trị không hợp lệ cho $key: $L" ;;
+            esac
+          done
+          gh issue comment "$ISSUE_NUMBER" --body "Các label trên được **AI đề xuất**. BA vui lòng kiểm tra và chỉnh sửa nếu chưa đúng."
